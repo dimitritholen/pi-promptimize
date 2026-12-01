@@ -18,10 +18,12 @@ Open the popup with `/promptimize [text]` or `alt+p` (`alt+p` only when your ter
    - **Small:** terse, 1 to 6 lines.
    - **Medium:** compact Markdown sections, about 100 to 250 words.
    - **Large:** a complete prompt of about 300 to 700 words with role, approach, constraints, a self-check and an output contract.
-2. **Interview.** Only when the prompt leaves gaps that matter and that the target cannot find out itself, the model asks questions first, each with a suggested default. Budget: small 2 questions in 1 round, medium 3 in up to 2 rounds, large 4 in up to 3 rounds. Enter answers; an empty Enter takes the default; `-` skips; Tab takes the defaults for the rest and generates.
-3. **Review.** The popup shows the result. Enter puts it in pi's editor; `r` regenerates; ←/→ or 1-3 switches size (keeps your answers); `e` goes back to edit the prompt; ↑/↓ scrolls.
 
-The prompt is written for a coding agent working in the current directory, unless your prompt clearly targets something else. What the agent can look up becomes an instruction to look it up; only what you alone know and the result cannot do without becomes an `[INSERT X]` placeholder.
+   The size sets how much is added. A rough prompt that is already long may grow beyond these ranges; a result over the limit is shortened once.
+2. **Interview.** When the prompt leaves decisions open that only you can make and that change the result, the model asks questions first, each with a suggested default. A clear prompt gets none. Budget: small 2 questions in 1 round, medium 3 in up to 2 rounds, large 4 in up to 3 rounds. Enter answers; an empty Enter takes the default; `-` skips; Tab takes the defaults for the rest and generates.
+3. **Review.** The popup shows the result, and above it what the model thinks you are after. If that reading is off, press `g`, type what you are after and press Enter: the prompt is written again from your words. Enter puts the result in pi's editor; `r` regenerates; ←/→ or 1-3 switches size (keeps your answers); `e` goes back to edit the prompt; ↑/↓ scrolls.
+
+The model first works out the goal behind your words, then writes a new prompt from that goal instead of rearranging your text. Vague requirements ("polished", "complete") get a minimum bar the target can check; matters of taste ("original") get a working method. The prompt is written for a coding agent working in the current directory and running the session's model, unless your prompt clearly targets something else. What the agent can look up becomes an instruction to look it up; only what you alone know and the result cannot do without becomes an `[INSERT X]` placeholder.
 
 Keys in the compose step: Tab moves between fields, ←/→ or 1-3 picks the size, Space toggles the context box, Shift+Enter adds a newline, Esc cancels a running request or closes the popup. The popup remembers your last model, size, context choice and unfinished prompt until pi restarts.
 
@@ -45,7 +47,7 @@ It uses the session's thinking level; the interview call is capped at low. If a 
 
 ```bash
 npm test            # unit tests, no model calls
-npm run eval        # real model: 10 rough prompts × 3 sizes, checked automatically
+npm run eval        # real model: 11 rough prompts × 3 sizes, checked automatically
 ```
 
-The eval answers interview questions with their defaults and checks per output: that it is a prompt and not the task's result (a judge call), language, length per size, number of placeholders, verbatim details, and no questions on an already clear prompt. Options: `--model provider/id`, `--thinking level`, `--sizes small,medium`, `--cases id,id`, `--concurrency n`. Full outputs go to `eval/out/` (git-ignored). A full run makes about 90 model calls.
+The eval answers interview questions with their defaults and checks per output: that it is a prompt and not the task's result (a judge call), language, length per size, number of placeholders, verbatim details, sentence length in the lists, and a number of interview questions within the range the case allows. For cases marked `substance` a judge call counts how many of the rough prompt's vague requirements the output makes checkable. Options: `--model provider/id`, `--thinking level`, `--sizes small,medium`, `--cases id,id`, `--concurrency n`, `--runs n` (repeat each case and show how many runs passed), `--set dev|holdout|all` (the holdout cases are not used for tuning the prompts). Full outputs go to `eval/out/` (git-ignored). A full run makes about 120 model calls.
