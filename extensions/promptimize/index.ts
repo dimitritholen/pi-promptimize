@@ -1,8 +1,9 @@
 /**
  * Promptimize: /promptimize or alt+p opens a popup where you type a vague prompt, pick a
  * size (small / medium / large) and optionally include the recent session context. The model
- * interviews you when the prompt leaves real gaps, then shows the optimized prompt for review:
- * use it, regenerate it, or switch size. "Use" puts it in the main editor.
+ * interviews you when the prompt leaves real gaps, then shows the optimized prompt for review,
+ * with its reading of your goal: use it, correct the goal, regenerate it, or switch size.
+ * "Use" puts it in the main editor.
  *
  * Settings (settings.json): "promptimize": { "model": "provider/id", "includeContext": false }
  */
@@ -49,7 +50,7 @@ function pickModel(ctx: ExtensionContext, settings: Settings): { model: Extensio
 	return { model: ctx.model, warning: `promptimize: model "${id}" not found, using the session model.` };
 }
 
-type Stage = "compose" | "pick" | "interview" | "result";
+type Stage = "compose" | "pick" | "interview" | "result" | "goal";
 // Fields of the compose stage, in Tab order.
 const Z = { model: 0, prompt: 1, size: 2, context: 3, generate: 4 } as const;
 const ZONES = 5;
@@ -63,13 +64,15 @@ class PromptimizePopup implements Focusable {
 	private sizeIdx: number;
 	private includeContext: boolean;
 	private editor: Editor; // the rough prompt
-	private answer: Editor; // interview answers
+	private answer: Editor; // interview answers and the goal correction
 	private prompt = "";
 	private qa: QA[] = [];
 	private questions: Question[] = [];
 	private qIdx = 0;
 	private round = 0;
 	private result = "";
+	private goal = "";
+	private goalFix = "";
 	private scroll = 0;
 	private status: string | undefined;
 	private abort: AbortController | undefined;
@@ -108,6 +111,12 @@ class PromptimizePopup implements Focusable {
 		};
 		this.answer = new Editor(tui, editorTheme(() => true));
 		this.answer.onSubmit = (text) => {
+			if (this.stage === "goal") {
+				this.answer.setText(text);
+				if (!text.trim()) return this.setStage("result");
+				this.goalFix = text.trim();
+				return void this.finish();
+			}
 			this.qa.push(resolveAnswer(this.questions[this.qIdx], text));
 			this.qIdx++;
 			if (this.qIdx < this.questions.length) this.tui.requestRender();
@@ -126,7 +135,7 @@ class PromptimizePopup implements Focusable {
 	// Only the visible, active editor gets focus, so the IME cursor lands in the right place.
 	private syncFocus() {
 		this.editor.focused = this._focused && this.stage === "compose" && this.zone === Z.prompt;
-		this.answer.focused = this._focused && this.stage === "interview";
+		this.answer.focused = this._focused && (this.stage === "interview" || this.stage === "goal");
 	}
 
 	private setStage(s: Stage) {
@@ -192,7 +201,14 @@ class PromptimizePopup implements Focusable {
 	}
 
 	private request(): Request {
-		return { prompt: this.prompt, size: this.size, qa: this.qa, context: this.includeContext ? sessionContext(this.ctx) : undefined };
+		return {
+			prompt: this.prompt,
+			size: this.size,
+			qa: this.qa,
+			context: this.includeContext ? sessionContext(this.ctx) : undefined,
+			goal: this.goalFix || undefined,
+			agentModel: this.ctx.model && idOf(this.ctx.model),
+		};
 	}
 
 	private close(result: string | null) {
@@ -238,6 +254,7 @@ class PromptimizePopup implements Focusable {
 		}
 		this.qa = [];
 		this.round = 0;
+		this.goalFix = "";
 		await this.nextRound();
 	}
 
@@ -260,7 +277,8 @@ class PromptimizePopup implements Focusable {
 			for (; this.qIdx < this.questions.length; this.qIdx++) this.qa.push(resolveAnswer(this.questions[this.qIdx], ""));
 		const out = await this.run(`Writing the ${this.size} prompt`, (signal) => rewrite(this.llm, this.request(), signal));
 		if (out === undefined) return;
-		this.result = out;
+		this.result = out.prompt;
+		this.goal = out.goal;
 		this.scroll = 0;
 		this.setStage("result");
 	}
@@ -269,12 +287,17 @@ class PromptimizePopup implements Focusable {
 		if (this.stage === "pick") return this.pickInput(data);
 		if (matchesKey(data, Key.escape)) {
 			if (this.abort) this.abort.abort();
+			else if (this.stage === "goal") this.setStage("result");
 			else this.close(null);
 			return;
 		}
 		if (this.abort) return; // ignore input while the model works
 
 		if (this.stage === "result") return this.resultInput(data);
+		if (this.stage === "goal") {
+			this.answer.handleInput(data);
+			return this.tui.requestRender();
+		}
 		if (this.stage === "interview") {
 			if (matchesKey(data, Key.tab)) void this.finish();
 			else if (this.qIdx >= this.questions.length) {
@@ -309,6 +332,10 @@ class PromptimizePopup implements Focusable {
 		if (matchesKey(data, Key.up)) this.scroll = Math.max(0, this.scroll - 1);
 		else if (matchesKey(data, Key.down)) this.scroll++;
 		else if (data === "r") void this.finish();
+		else if (data === "g") {
+			this.answer.setText(this.goalFix);
+			return this.setStage("goal");
+		}
 		else if (data === "e") {
 			this.status = undefined;
 			this.zone = Z.prompt;
@@ -341,18 +368,31 @@ class PromptimizePopup implements Focusable {
 			lines.push(...(this.picker!.getSelectedItem() ? this.picker!.render(inner) : [t.fg("warning", "No matching models")]));
 			lines.push("");
 			lines.push(...wrap(t.fg("dim", "Type to filter • ↑/↓ move • Enter choose • Esc back")));
+		} else if (this.stage === "goal") {
+			if (this.goal) {
+				lines.push(t.fg("muted", "What I think you are after:"));
+				lines.push(...wrap(t.fg("dim", this.goal)));
+				lines.push("");
+			}
+			lines.push(t.fg("text", "Say what you are after:"));
+			lines.push(...this.answer.render(inner));
+			lines.push("");
+			lines.push(...status());
+			lines.push(...wrap(t.fg("dim", "Enter write the prompt again from this • Shift+Enter newline • Esc back")));
 		} else if (this.stage === "result") {
 			lines.push(`${t.fg("muted", "Size:")}  ${radios(true)}`);
 			lines.push("");
+			const goal = this.goal ? [t.fg("muted", "What I think you are after:"), ...wrap(t.fg("dim", this.goal)), ""] : [];
+			lines.push(...goal);
 			const body = this.result.split("\n").flatMap((l) => (l ? wrap(t.fg("text", l)) : [""]));
-			const room = Math.max(6, (this.tui.terminal?.rows ?? 40) - 14);
+			const room = Math.max(6, (this.tui.terminal?.rows ?? 40) - 14 - goal.length);
 			this.scroll = Math.min(this.scroll, Math.max(0, body.length - room));
 			lines.push(...body.slice(this.scroll, this.scroll + room));
 			if (body.length > room)
 				lines.push(t.fg("dim", `↑/↓ scroll · lines ${this.scroll + 1}–${Math.min(body.length, this.scroll + room)} of ${body.length}`));
 			lines.push("");
 			lines.push(...status());
-			lines.push(...wrap(t.fg("dim", "Enter use • r regenerate • ←/→ or 1-3 other size • e edit prompt • Esc close")));
+			lines.push(...wrap(t.fg("dim", "Enter use • g not what you meant • r regenerate • ←/→ or 1-3 other size • e edit prompt • Esc close")));
 		} else if (this.stage === "interview") {
 			lines.push(`${t.fg("muted", "Prompt:")} ${t.fg("dim", this.prompt.split("\n")[0])}`);
 			lines.push(`${t.fg("muted", "Size:")} ${t.fg("dim", this.size)}`);

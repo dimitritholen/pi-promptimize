@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { avgSentenceWords, complete, interviewInput, type Llm, parseQuestions, reasoningFor, resolveAnswer, rewrite, rewriteInput, stripFence } from "../extensions/promptimize/core.ts";
+import { avgSentenceWords, complete, interviewInput, type Llm, maxWords, parseQuestions, parseRewrite, reasoningFor, resolveAnswer, rewrite, rewriteInput, stripFence } from "../extensions/promptimize/core.ts";
 
 test("parseQuestions reads objects, strings and fenced JSON, caps the count", () => {
 	const fenced = '```json\n{"questions":[{"question":"a","default":"x"}," b ",{"question":""},{"question":"c","default":"  "}]}\n```';
@@ -106,7 +106,39 @@ test("complete returns null when aborted", async () => {
 
 test("rewrite strips a fence around the model's answer", async () => {
 	const { llm } = fakeLlm(["```\nFINAL\n```"]);
-	assert.equal(await rewrite(llm, { prompt: "p", size: "medium", qa: [] }, new AbortController().signal), "FINAL");
+	assert.deepEqual(await rewrite(llm, { prompt: "p", size: "medium", qa: [] }, new AbortController().signal), { prompt: "FINAL", goal: "" });
+});
+
+test("parseRewrite takes the goal and the prompt out of a reply that starts with an analysis", () => {
+	const reply = '<analysis>\n- "polished" is vague\n</analysis>\n<goal>You want a game that shows taste.</goal>\n<prompt>\n## Goal\nBuild it.\n</prompt>';
+	assert.deepEqual(parseRewrite(reply), { prompt: "## Goal\nBuild it.", goal: "You want a game that shows taste." });
+	assert.deepEqual(parseRewrite("<analysis>notes</analysis>\n## Goal\nBuild it."), { prompt: "## Goal\nBuild it.", goal: "" });
+	assert.equal(parseRewrite("<goal>g</goal><prompt>\ncut off mid-sen").prompt, "cut off mid-sen");
+	assert.equal(parseRewrite("<prompt>\n```\nFINAL\n```\n</prompt>").prompt, "FINAL");
+});
+
+test("maxWords is the size limit, or more for a rough prompt that is already long", () => {
+	assert.equal(maxWords("small", "fix the bug"), 140);
+	assert.equal(maxWords("small", "word ".repeat(200)), 260);
+	assert.equal(maxWords("medium", "word ".repeat(200)), 600);
+});
+
+test("rewrite asks once for a shorter version when the prompt is over the limit", async () => {
+	const long = `<goal>G</goal><prompt>${"word ".repeat(200)}</prompt>`;
+	const req = { prompt: "fix the bug", size: "small" as const, qa: [] };
+	const { llm, calls } = fakeLlm([long, "<prompt>short version</prompt>"]);
+	assert.deepEqual(await rewrite(llm, req, new AbortController().signal), { prompt: "short version", goal: "G" });
+	assert.match(calls[1].text, /at most 140 words/);
+	const again = fakeLlm([long, long]);
+	assert.match((await rewrite(again.llm, req, new AbortController().signal))!.prompt, /^word/);
+	assert.equal(again.calls.length, 2);
+});
+
+test("the user's goal and the session model ride along", () => {
+	const rw = rewriteInput("/x/repo", { prompt: "p", size: "medium", qa: [], goal: "I want a demo for investors", agentModel: "anthropic/claude-opus-4-5" });
+	assert.match(rw, /<user_goal>\nI want a demo for investors\n<\/user_goal>/);
+	assert.match(rw, /coding agent \(pi\) working in the directory "repo", running the model anthropic\/claude-opus-4-5,/);
+	assert.doesNotMatch(rewriteInput("/x", { prompt: "p", size: "medium", qa: [] }), /user_goal>\n|running the model/);
 });
 
 test("avgSentenceWords counts words per sentence and skips code fences", () => {
